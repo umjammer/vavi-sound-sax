@@ -51,7 +51,8 @@ import static java.lang.System.getLogger;
  * system properties
  * <ul>
  * <li>{@code vavi.sound.sax.block} frames per rendering, 128</li>
- * <li>{@code vavi.sound.sax.buffer} blocks the audio device holds, 4. that is the latency, 11 ms</li>
+ * <li>{@code vavi.sound.sax.buffer} blocks the audio device holds, 8. that is the latency, 21 ms.
+ *  it grows by itself when the device turns out to need more</li>
  * <li>{@code vavi.sound.sax.program} program every channel starts with, 0</li>
  * <li>{@code vavi.sound.sax.breath} {@code low,high,curve}: where the sensor really rests and tops out,
  * 0 .. 1, and an exponent, more than 1 for finer control of soft notes. {@code 0,1,1}</li>
@@ -74,7 +75,9 @@ public class SaxSynthesizer implements Synthesizer {
 
     private static final float SAMPLE_RATE = 48000;
     private static final int BLOCK = Integer.getInteger("vavi.sound.sax.block", 128);
-    private static final int BLOCKS = Integer.getInteger("vavi.sound.sax.buffer", 4);
+    private static final int BLOCKS = Integer.getInteger("vavi.sound.sax.buffer", 8);
+    /** the buffer does not grow beyond this */
+    private static final int MAX_BLOCKS = 64;
 
     private final AudioFormat audioFormat = new AudioFormat(SAMPLE_RATE, 16, 2, true, false);
     private final SaxChannel[] channels = new SaxChannel[16];
@@ -86,7 +89,7 @@ public class SaxSynthesizer implements Synthesizer {
     private volatile boolean isOpen;
     private volatile float masterGain = 1;
     private long started;
-    private SourceDataLine line;
+    private volatile SourceDataLine line;
     private Thread renderer;
 
     /** */
@@ -138,10 +141,7 @@ logger.log(Level.WARNING, "already open: " + hashCode());
             return;
         }
         try {
-            line = (SourceDataLine) AudioSystem.getLine(new DataLine.Info(SourceDataLine.class, audioFormat));
-            line.open(audioFormat, BLOCK * BLOCKS * audioFormat.getFrameSize());
-            line.start();
-logger.log(Level.DEBUG, "latency: " + line.getBufferSize() / audioFormat.getFrameSize() * 1000 / SAMPLE_RATE + " ms");
+            line = openLine(BLOCK * BLOCKS);
         } catch (LineUnavailableException | IllegalArgumentException e) {
             throw (MidiUnavailableException) new MidiUnavailableException(e.getMessage()).initCause(e);
         }
@@ -155,18 +155,67 @@ logger.log(Level.DEBUG, "latency: " + line.getBufferSize() / audioFormat.getFram
         renderer.start();
     }
 
+    private SourceDataLine openLine(int frames) throws LineUnavailableException {
+        SourceDataLine result = (SourceDataLine) AudioSystem.getLine(new DataLine.Info(SourceDataLine.class, audioFormat));
+        result.open(audioFormat, frames * audioFormat.getFrameSize());
+        result.start();
+logger.log(Level.DEBUG, "latency: " + result.getBufferSize() / audioFormat.getFrameSize() * 1000 / SAMPLE_RATE + " ms");
+        return result;
+    }
+
+    /**
+     * Replaces the line by one with twice the buffer. a device fetches in portions of its own size
+     * (e.g. 512 frames at 44.1 kHz are 557 of ours), and when the buffer is smaller than that every
+     * portion has a hole in it. java does not tell, the only sign is that the line takes less than real time.
+     */
+    private void growBuffer() {
+        int frames = line.getBufferSize() / audioFormat.getFrameSize() * 2;
+        if (frames > BLOCK * MAX_BLOCKS) {
+            return;
+        }
+logger.log(Level.WARNING, "the sound breaks up, buffer is now " + frames + " frames");
+        line.stop();
+        line.close();
+        try {
+            line = openLine(frames);
+        } catch (LineUnavailableException | IllegalArgumentException e) {
+logger.log(Level.ERROR, e.getMessage(), e);
+            isOpen = false;
+        }
+    }
+
     private void play() {
         float[] left = new float[BLOCK], right = new float[BLOCK];
         byte[] buffer = new byte[BLOCK * audioFormat.getFrameSize()];
-        SourceDataLine out = line;
+        // written since, and in how many looks in a row it was too little
+        long since = 0, frames = 0;
+        int late = 0;
         while (isOpen) {
             try {
+                long now = System.nanoTime();
+                if (since == 0) {
+                    // not before the buffer is full
+                    if (frames > 2L * line.getBufferSize() / audioFormat.getFrameSize()) {
+                        since = now;
+                        frames = 0;
+                    }
+                } else if (now - since > 1_000_000_000L) {
+                    late = frames < (now - since) / 1e9 * SAMPLE_RATE * 0.98 ? late + 1 : 0;
+                    since = now;
+                    frames = 0;
+                    if (late == 2) {
+                        growBuffer();
+                        since = late = 0;
+                        continue;
+                    }
+                }
                 render(left, right);
                 for (int i = 0; i < BLOCK; i++) {
                     write(buffer, i * 4, left[i]);
                     write(buffer, i * 4 + 2, right[i]);
                 }
-                out.write(buffer, 0, buffer.length);
+                line.write(buffer, 0, buffer.length);
+                frames += BLOCK;
             } catch (RuntimeException e) {
 logger.log(Level.ERROR, e.getMessage(), e);
             }
@@ -267,7 +316,9 @@ logger.log(Level.ERROR, e.getMessage(), e);
 
     @Override
     public long getLatency() {
-        return (long) (BLOCK * BLOCKS / SAMPLE_RATE * 1_000_000);
+        SourceDataLine line = this.line;
+        int frames = line == null ? BLOCK * BLOCKS : line.getBufferSize() / audioFormat.getFrameSize();
+        return (long) (frames / SAMPLE_RATE * 1_000_000);
     }
 
     @Override
