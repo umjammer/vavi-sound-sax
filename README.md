@@ -5,6 +5,8 @@
 
 # vavi-sound-sax
 
+<img alt="logo" src="src/test/resources/duke_sax.png" width="160" />
+
 A physically modelled saxophone for wind controllers, as a `javax.sound.midi` synthesizer.
 
 No samples and no oscillators. Breath goes through the slit between a reed and a mouthpiece into
@@ -14,7 +16,7 @@ the timbre opens up with breath, slurs connect, and it overblows if you make it.
  * soprano, alto, tenor and baritone, 12 presets, low B♭ (baritone: A) up into the altissimo
  * made for the EWI-USB: breath CC 2, bite CC 1, bend plates. a keyboard works as well (velocity blows)
  * 25 playing techniques as controllers: growl, flutter, subtone, slap, overtones, multiphonics, scoop ...
- * pure Java, no dependencies, one voice takes about 3 % of a core (M2), 11 ms audio buffer
+ * pure Java, no dependencies, one voice takes about 3 % of a core (M2), 21 ms audio buffer
 
 ## Install
 
@@ -80,7 +82,10 @@ An EWI has few hands left, that is what 85 and 86 are for: technique that follow
 | `breath` | `0,1,1` | `low,high,curve`: where your sensor rests and tops out, 0 .. 1, and an exponent, above 1 for finer soft notes |
 | `bend` | 2 | pitch bend range in semitones, RPN 0 as well |
 | `program` | 0 | to start with |
-| `block`, `buffer` | 128, 4 | frames per block and blocks buffered. raise them if the sound breaks up |
+| `block`, `buffer` | 128, 8 | frames per block and blocks buffered. too small a buffer sounds noisy, so it doubles by itself (with a warning in the log) when the device needs more |
+
+An EWI-USB blown normally may send no more than 40 of 127, which is a very soft saxophone. If it sounds
+thin and quiet, look at CC 2 with `-v` and set the top there, e.g. `-Dvavi.sound.sax.breath=0,0.4,1`.
 
 ## How it works
 
@@ -127,3 +132,7 @@ University of Iowa (pp, mf, ff). no recording is contained in or needed by this 
  * compare soprano, tenor and baritone with recordings
  * real cross fingerings
  * the glide plate and the hold keys of the EWI
+
+---
+
+<sub>image designed by @umjammer, drawn by nano banana</sub>
